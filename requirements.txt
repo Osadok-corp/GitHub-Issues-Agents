@@ -2,4 +2,12 @@ chromadb>=1.0
 langchain>=1.0
 langchain-deepseek
 requests
-beautifulsoup4
+python-dotenv
+# Jina не работает с transformers 5
+sentence-transformers>=3,<6
+transformers>=4.41,<5
+huggingface-hub<1
+fastapi
+uvicorn
+streamlit
+datasets

@@ -1,0 +1,58 @@
+[
+  {
+    "repo": "demo_shop",
+    "title": "Discount percent is calculated wrong",
+    "body": "A 10% discount on an order of 2000 gives 1990 instead of 1800.",
+    "file": "shop/pricing.py",
+    "function": "apply_discount"
+  },
+  {
+    "repo": "demo_shop",
+    "title": "Cart total ignores quantity",
+    "body": "I added 3 mugs at 500 each, but the cart shows 500.",
+    "file": "shop/cart.py",
+    "function": "Cart.subtotal"
+  },
+  {
+    "repo": "demo_shop",
+    "title": "Delivery is charged for an order of exactly 1000",
+    "body": "Orders from 1000 should be delivered for free.",
+    "file": "shop/pricing.py",
+    "function": "delivery_price"
+  },
+  {
+    "repo": "demo_shop",
+    "title": "Same user can register twice",
+    "body": "Registering John@mail.com and then john@mail.com creates two accounts.",
+    "file": "shop/users.py",
+    "function": "normalize_email"
+  },
+  {
+    "repo": "demo_shop",
+    "title": "Weak password accepted",
+    "body": "The password 'aaaaaaaa' or '1' passes validation. It must be long and contain a digit.",
+    "file": "shop/users.py",
+    "function": "is_strong_password"
+  },
+  {
+    "repo": "demo_shop",
+    "title": "Users see other users' orders",
+    "body": "A new customer has orders of previous customers in the history.",
+    "file": "shop/users.py",
+    "function": "add_order"
+  },
+  {
+    "repo": "demo_shop",
+    "title": "Cannot buy the last item in stock",
+    "body": "Stock is 1, I order 1 and get 'not enough items'.",
+    "file": "shop/inventory.py",
+    "function": "can_reserve"
+  },
+  {
+    "repo": "demo_shop",
+    "title": "First page of the catalog is skipped",
+    "body": "Opening page 1 shows products 11-20.",
+    "file": "shop/inventory.py",
+    "function": "paginate"
+  }
+]

@@ -1,40 +1,108 @@
-"""
-Пайплайн: URL issue -> Classifier -> Code agent -> Output agent -> текстовый отчёт
-
-Запуск: python main_pipeline.py [issue_url]
-(Перед запуском репозиторий должен быть проиндексирован)
-python vector_db.py index [repo_url]
-"""
+import argparse
 import json
-import sys
+import re
+from pathlib import Path
 
-from github_parsing import parse_github_issue
 from clf_agent import classify
 from code_agent import find_problem
+from config import MAX_ROUNDS, REPORTS_DIR
+from critic_agent import review
+from github_parsing import get_github_issue
 from output_agent import make_report
+from search_agent import find_solutions
+from vector_db import build_index, get_function
 
-DESCRIPTION_PATH = "issue_description.json"  # сюда пишет классификатор
-REPORT_PATH = "issue_report.json"            # отсюда читает output agent
+
+def locate_with_critic(collection, issue_text, classification, solutions, log):
+    rounds = []
+    feedback = []
+
+    for number in range(1, MAX_ROUNDS + 1):
+        log(f"Code Retriever: попытка {number}")
+        candidate = find_problem(collection, issue_text, classification, feedback)
+
+        log(f"Critic: проверяю {candidate['function']}")
+        verdict = review(collection, issue_text, candidate, solutions)
+        rounds.append({"candidate": candidate, "review": verdict})
+
+        if verdict["accepted"]:
+            break
+        feedback.append(
+            f"Rejected {candidate['function']} ({candidate['file']}): {verdict['feedback']}"
+        )
+    return rounds
 
 
-def run(issue_url):
-    # 1.URL -> текст issue
-    text = parse_github_issue(issue_url)
-    # 2.clf_agent: текст -> issue_description.json
-    classify(text)
-    # 3.code_agent: описание -> json строка по багу
-    location = find_problem(DESCRIPTION_PATH)
+def run_pipeline(issue, source, ref=None, reindex=False, log=print):
+    issue_text = f"{issue['title']}\n\n{issue['body']}".strip()
 
-    # 4.склеиваем описание и найденное место в один JSON
-    with open(DESCRIPTION_PATH, encoding="utf-8") as f:
-        report = json.load(f)
-    report["code_location"] = location
-    with open(REPORT_PATH, "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=4)
+    log("Classifier: определяю тип проблемы")
+    classification = classify(issue_text)
 
-    # 5.output_agent: отчёт -> текст для разработчика
-    print(make_report(REPORT_PATH))
+    log("Search agent: ищу решения")
+    solutions = find_solutions(issue_text, classification,
+                               issue.get("repo"), issue.get("url", ""))
+
+    log("Индексирую репозиторий (в первый раз это долго)")
+    collection = build_index(source, ref, reindex)
+
+    rounds = locate_with_critic(collection, issue_text, classification, solutions, log)
+
+    last = rounds[-1]
+    candidate = last["candidate"]
+    chunk = get_function(collection, candidate["file"], candidate["function"])
+
+    location = {**candidate, "line_range": "", "url": ""}
+    if chunk:
+        location["line_range"] = f"{chunk['start_line']}-{chunk['end_line']}"
+        location["url"] = chunk["url"]
+
+    report = {
+        "issue": issue,
+        "classification": classification,
+        "location": location,
+        "confirmed": last["review"]["accepted"],
+        "critic": last["review"],
+        "search": solutions,
+        "rounds": rounds,
+    }
+
+    log("Summary agent: пишу отчёт")
+    report["markdown"] = make_report({k: v for k, v in report.items() if k != "rounds"})
+    save_report(report)
+    return report
+
+
+def analyze_issue_url(issue_url, ref=None, reindex=False, log=print):
+    log("Получаю issue с GitHub")
+    issue = get_github_issue(issue_url)
+    source = f"https://github.com/{issue['repo']}"
+    return run_pipeline(issue, source, ref, reindex, log)
+
+
+def save_report(report):
+    name = report["issue"].get("url") or report["issue"]["title"]
+    name = re.sub(r"\W+", "_", name.replace("https://github.com/", "")).strip("_")[:80]
+    path = Path(REPORTS_DIR) / f"{name or 'report'}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"JSON-отчёт: {path}")
 
 
 if __name__ == "__main__":
-    print(run(sys.argv[1]))
+    parser = argparse.ArgumentParser(description="Анализ GitHub issue")
+    parser.add_argument("issue_url", nargs="?", help="ссылка на issue")
+    parser.add_argument("--repo", help="локальная папка или репозиторий (вместе с --text)")
+    parser.add_argument("--text", help="текст проблемы вместо ссылки на issue")
+    parser.add_argument("--ref", help="ветка, тег или коммит с ошибкой")
+    parser.add_argument("--reindex", action="store_true", help="построить индекс заново")
+    args = parser.parse_args()
+
+    if args.issue_url:
+        result = analyze_issue_url(args.issue_url, args.ref, args.reindex)
+    elif args.repo and args.text:
+        issue = {"title": args.text, "body": ""}
+        result = run_pipeline(issue, args.repo, args.ref, args.reindex)
+    else:
+        parser.error("укажите ссылку на issue или пару --repo и --text")
+    print(result["markdown"])
