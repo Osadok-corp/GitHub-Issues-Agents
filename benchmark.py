@@ -2,23 +2,14 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-from config import EMBED_MODEL, LLM_MODEL
-from vector_db import build_index, chunk_python_source, get_client, search
+from swebench_lite import issue_instance, load_instances, make_prediction, prediction_jsonl
 
 REPOS_DIR = Path("bench_repos")
 DEFAULT_REPOS = ["psf/requests", "pallets/flask", "pylint-dev/pylint", "pytest-dev/pytest"]
-
-
-def load_instances(repos, limit):
-    from datasets import load_dataset
-
-    data = load_dataset("princeton-nlp/SWE-bench_Lite", split="test")
-    instances = sorted((x for x in data if x["repo"] in repos),
-                       key=lambda x: (x["repo"], x["instance_id"]))
-    return instances[:limit] if limit else instances
 
 
 def git(folder, *args):
@@ -68,6 +59,8 @@ def changed_lines(patch):
 
 
 def gold_answers(folder, patch):
+    from vector_db import chunk_python_source
+
     gold = set()
     for path, lines in changed_lines(patch).items():
         file = folder / path
@@ -93,6 +86,8 @@ def ranking_metrics(ranked, gold, ks=(1, 5, 10)):
 
 
 def evaluate_search(collection, instance, gold):
+    from vector_db import search
+
     hits = search(collection, instance["problem_statement"], n_results=50)
     functions = [(h["file"], h["name"]) for h in hits]
     files = list(dict.fromkeys(h["file"] for h in hits))
@@ -137,6 +132,8 @@ def evaluate_agents(collection, instance, gold):
 
 
 def print_summary(rows, failed):
+    from config import EMBED_MODEL, LLM_MODEL
+
     if not rows:
         print("Нет ни одного посчитанного примера.")
         return
@@ -152,17 +149,63 @@ def print_summary(rows, failed):
         print(f"  Точность среди подтверждённых критиком: {right / confirmed:.2f}")
 
 
+def write_predictions(instances, output):
+    from swebench_lite import solve_instance
+
+    ready, failed = 0, 0
+    with output.open("w", encoding="utf-8", newline="\n") as log:
+        for number, row in enumerate(instances, start=1):
+            instance = issue_instance(row)
+            print(f"[{number}/{len(instances)}] {instance['instance_id']}")
+            try:
+                result = solve_instance(instance, include_summary=False)
+            except Exception as error:
+                print(f"  Ошибка запуска: {error}", file=sys.stderr)
+                prediction = make_prediction(instance)
+                failed += 1
+            else:
+                prediction = result["prediction"]
+                if result["patch_error"]:
+                    print(f"  Патч не получен: {result['patch_error']}", file=sys.stderr)
+                else:
+                    ready += 1
+            log.write(prediction_jsonl(prediction))
+            log.flush()
+
+    print(f"Патчей прошло git apply --check: {ready}/{len(instances)}. Ошибок запуска: {failed}.")
+    print(f"Файл предсказаний: {output}")
+    return int(failed > 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description="SWE-bench Lite")
-    parser.add_argument("--repos", nargs="+", default=DEFAULT_REPOS)
+    parser.add_argument("--repos", nargs="+", help="фильтр по репозиториям")
     parser.add_argument("--limit", type=int, help="взять только первые N задач")
-    parser.add_argument("--full", action="store_true", help="оценивать агентов")
+    parser.add_argument("--instance-id", action="append", help="ID задачи, можно указать несколько раз")
+    parser.add_argument("--output", type=Path, help="путь к итоговому JSONL")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full", action="store_true", help="оценить локализацию с агентами")
+    mode.add_argument("--solve", action="store_true", help="сгенерировать патчи для SWE-bench")
     args = parser.parse_args()
+    if args.limit is not None and args.limit < 0:
+        parser.error("--limit должен быть неотрицательным")
 
-    instances = load_instances(args.repos, args.limit)
+    repos = args.repos
+    if repos is None and not args.solve and not args.instance_id:
+        repos = DEFAULT_REPOS
+    try:
+        instances = load_instances(repos, args.limit or None, args.instance_id)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.solve:
+        if not instances:
+            parser.error("нет задач, соответствующих фильтрам")
+        return write_predictions(instances, args.output or Path("predictions.jsonl"))
+
+    from vector_db import build_index, get_client
+
     print(f"Задач: {len(instances)}")
-
-    output = Path("benchmark_full.jsonl" if args.full else "benchmark_search.jsonl")
+    output = args.output or Path("benchmark_full.jsonl" if args.full else "benchmark_search.jsonl")
     cache = {}
     rows, failed, skipped = [], 0, 0
 
@@ -192,4 +235,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

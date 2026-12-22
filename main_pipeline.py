@@ -33,6 +33,26 @@ def locate_with_critic(collection, issue_text, classification, solutions, log):
     return rounds
 
 
+def analyze_location(collection, issue_text, classification, solutions, log):
+    rounds = locate_with_critic(collection, issue_text, classification, solutions, log)
+
+    last = rounds[-1]
+    candidate = last["candidate"]
+    chunk = get_function(collection, candidate["file"], candidate["function"])
+
+    location = {**candidate, "line_range": "", "url": ""}
+    if chunk:
+        location["line_range"] = f"{chunk['start_line']}-{chunk['end_line']}"
+        location["url"] = chunk["url"]
+
+    return {
+        "location": location,
+        "confirmed": last["review"]["accepted"],
+        "critic": last["review"],
+        "rounds": rounds,
+    }
+
+
 def run_pipeline(issue, source, ref=None, reindex=False, log=print):
     issue_text = f"{issue['title']}\n\n{issue['body']}".strip()
 
@@ -45,26 +65,11 @@ def run_pipeline(issue, source, ref=None, reindex=False, log=print):
 
     log("Индексирую репозиторий (в первый раз это долго)")
     collection = build_index(source, ref, reindex)
-
-    rounds = locate_with_critic(collection, issue_text, classification, solutions, log)
-
-    last = rounds[-1]
-    candidate = last["candidate"]
-    chunk = get_function(collection, candidate["file"], candidate["function"])
-
-    location = {**candidate, "line_range": "", "url": ""}
-    if chunk:
-        location["line_range"] = f"{chunk['start_line']}-{chunk['end_line']}"
-        location["url"] = chunk["url"]
-
     report = {
         "issue": issue,
         "classification": classification,
-        "location": location,
-        "confirmed": last["review"]["accepted"],
-        "critic": last["review"],
         "search": solutions,
-        "rounds": rounds,
+        **analyze_location(collection, issue_text, classification, solutions, log),
     }
 
     log("Summary agent: пишу отчёт")
@@ -96,13 +101,30 @@ if __name__ == "__main__":
     parser.add_argument("--text", help="текст проблемы вместо ссылки на issue")
     parser.add_argument("--ref", help="ветка, тег или коммит с ошибкой")
     parser.add_argument("--reindex", action="store_true", help="построить индекс заново")
+    parser.add_argument("--swe-bench-lite", metavar="INSTANCE_ID",
+                        help="взять задачу из SWE-bench Lite и предложить патч")
     args = parser.parse_args()
 
-    if args.issue_url:
+    if args.swe_bench_lite is not None:
+        if any((args.issue_url, args.repo, args.text, args.ref, args.reindex)):
+            parser.error("--swe-bench-lite запускается с instance_id из датасета")
+        from swebench_lite import analyze_swebench_issue
+
+        try:
+            result = analyze_swebench_issue(args.swe_bench_lite)
+        except ValueError as error:
+            parser.error(str(error))
+        save_report(result)
+    elif args.issue_url:
         result = analyze_issue_url(args.issue_url, args.ref, args.reindex)
     elif args.repo and args.text:
         issue = {"title": args.text, "body": ""}
         result = run_pipeline(issue, args.repo, args.ref, args.reindex)
     else:
-        parser.error("укажите ссылку на issue или пару --repo и --text")
+        parser.error("укажите ссылку на issue, пару --repo и --text или --swe-bench-lite")
     print(result["markdown"])
+    if "prediction" in result:
+        if result["patch_error"]:
+            print(f"Патч не получен: {result['patch_error']}")
+        else:
+            print(result["prediction"]["model_patch"], end="")
